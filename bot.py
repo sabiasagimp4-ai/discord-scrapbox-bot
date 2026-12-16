@@ -903,20 +903,39 @@ async def daily_health_check():
         _mark_task_run('日次ヘルスチェック', False, e)
 
 
+_diary_create_lock = asyncio.Lock()
+
+
+async def ensure_today_diary_page():
+    """今日の日記ページが無ければ作成する。create_diary_page が存在確認してから
+    作成するので、既にあれば何もしない。定時タスクとキャッチアップの両方から
+    呼ばれるため、同時実行で二重に走らないようロックで直列化する。"""
+    async with _diary_create_lock:
+        try:
+            status, title = await asyncio.to_thread(diary.create_diary_page, DIARY_SCRAPBOX_PROJECT, DIARY_SCRAPBOX_SID)
+            if status in ('created', 'exists'):
+                _mark_task_run('日記ページ作成', True, f'{status}: {title}')
+            else:
+                record_error('diary', f'{title} の作成に失敗（ステータス:{status}）')
+                _mark_task_run('日記ページ作成', False, f'ステータス:{status}')
+        except Exception as e:
+            record_error('diary', e)
+            _mark_task_run('日記ページ作成', False, e)
+
+
 @tasks.loop(time=dt_time(hour=0, minute=5, tzinfo=JST))
 async def create_daily_diary_page_task():
     """個人の日記ページ（Karureの共有プロジェクトとは別のScrapboxプロジェクト）を
     日付タイトル・雛形付きで自動作成する。Discordへの通知は行わない（裏で完結する）。"""
-    try:
-        status, title = await asyncio.to_thread(diary.create_diary_page, DIARY_SCRAPBOX_PROJECT, DIARY_SCRAPBOX_SID)
-        if status in ('created', 'exists'):
-            _mark_task_run('日記ページ作成', True, f'{status}: {title}')
-        else:
-            record_error('diary', f'{title} の作成に失敗（ステータス:{status}）')
-            _mark_task_run('日記ページ作成', False, f'ステータス:{status}')
-    except Exception as e:
-        record_error('diary', e)
-        _mark_task_run('日記ページ作成', False, e)
+    await ensure_today_diary_page()
+
+
+@tasks.loop(hours=1)
+async def diary_page_catchup_task():
+    """日記ページ作成のキャッチアップ。0:05にbotが落ちている・スリープしていると
+    その日分が作られないため、起動直後（tasks.loopは開始時に即1回実行される）と
+    以後1時間おきに、今日分が無ければ作成する。既にあれば何もしない。"""
+    await ensure_today_diary_page()
 
 
 def build_diary_reminder_message(title, project, dt=None):
@@ -1034,6 +1053,8 @@ async def on_ready():
         youtube_rss_notifications.start()
     if DIARY_SCRAPBOX_PROJECT and DIARY_SCRAPBOX_SID and not create_daily_diary_page_task.is_running():
         create_daily_diary_page_task.start()
+    if DIARY_SCRAPBOX_PROJECT and DIARY_SCRAPBOX_SID and not diary_page_catchup_task.is_running():
+        diary_page_catchup_task.start()
     # 催促DMの宛先が要るため、DM追記と同じく DIARY_OWNER_USER_ID も揃って初めて起動する
     if DIARY_SCRAPBOX_PROJECT and DIARY_SCRAPBOX_SID and DIARY_OWNER_USER_ID and not diary_reminder_task.is_running():
         diary_reminder_task.start()

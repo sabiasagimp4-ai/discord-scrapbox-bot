@@ -60,7 +60,7 @@ class BuildTemplateTests(unittest.TestCase):
 
 class CreateDiaryPageTests(unittest.TestCase):
     def test_creates_page_with_template_when_missing(self):
-        with patch('diary.name_linker.check_page_exists', return_value=False):
+        with patch('diary.fetch_body_lines', return_value=(True, [])):
             with patch('diary.requests.post', return_value=FakeResponse(200)) as mock_post:
                 status, title = diary.create_diary_page('proj', 'sid', dt=NOW)
         self.assertEqual(status, 'created')
@@ -74,28 +74,36 @@ class CreateDiaryPageTests(unittest.TestCase):
         self.assertIn('【日記】', lines)
 
     def test_skips_when_page_already_exists(self):
-        with patch('diary.name_linker.check_page_exists', return_value=True):
+        with patch('diary.fetch_body_lines', return_value=(True, ['#日記'])):
             with patch('diary.requests.post') as mock_post:
                 status, title = diary.create_diary_page('proj', 'sid', dt=NOW)
         mock_post.assert_not_called()
         self.assertEqual(status, 'exists')
 
     def test_defaults_to_now_when_dt_omitted(self):
-        with patch('diary.name_linker.check_page_exists', return_value=True) as mock_check:
+        with patch('diary.fetch_body_lines', return_value=(True, ['#日記'])) as mock_check:
             diary.create_diary_page('proj', 'sid')
         called_title = mock_check.call_args.args[2]
         self.assertRegex(called_title, r'^\d{4}-\d{2}-\d{2}$')
 
     def test_post_failure_returns_status_code(self):
-        with patch('diary.name_linker.check_page_exists', return_value=False):
+        with patch('diary.fetch_body_lines', return_value=(True, [])):
             with patch('diary.requests.post', return_value=FakeResponse(403, 'forbidden')):
                 status, title = diary.create_diary_page('proj', 'sid', dt=NOW)
         self.assertEqual(status, 403)
 
     def test_network_exception_returns_none(self):
-        with patch('diary.name_linker.check_page_exists', return_value=False):
+        with patch('diary.fetch_body_lines', return_value=(True, [])):
             with patch('diary.requests.post', side_effect=Exception('timeout')):
                 status, title = diary.create_diary_page('proj', 'sid', dt=NOW)
+        self.assertIsNone(status)
+
+    def test_existence_check_failure_does_not_overwrite(self):
+        # 存在確認に失敗したら作成しない（既存ページを雛形で上書きしないため）
+        with patch('diary.fetch_body_lines', return_value=(False, [])):
+            with patch('diary.requests.post') as mock_post:
+                status, title = diary.create_diary_page('proj', 'sid', dt=NOW)
+        mock_post.assert_not_called()
         self.assertIsNone(status)
 
 

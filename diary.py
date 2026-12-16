@@ -141,7 +141,13 @@ def create_diary_page(project, sid, dt=None):
     dt = dt or datetime.now(JST)
     title = diary_title_for(dt)
 
-    if name_linker.check_page_exists(project, sid, title):
+    # 存在確認に失敗した場合は作成しない。確認失敗を「無い」とみなして
+    # インポートすると、既存ページを雛形で上書きして記入を消してしまうため。
+    # キャッチアップで定期的に呼ばれるようになった分、この区別が重要。
+    ok, body_lines = fetch_body_lines(project, sid, title)
+    if not ok:
+        return None, title
+    if body_lines:
         return 'exists', title
 
     status = _import_page(project, sid, title, build_template(dt))
