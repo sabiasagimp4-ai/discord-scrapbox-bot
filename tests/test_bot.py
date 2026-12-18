@@ -262,17 +262,25 @@ class SaveToScrapboxTests(unittest.TestCase):
 
     def test_duplicate_page_skips_post(self):
         with patch.object(bot, 'fetch_metadata', return_value={'title': '既存記事', 'description': '', 'thumbnail': ''}):
-            with patch('bot.name_linker.check_page_exists', return_value=True):
+            with patch('bot.name_linker.fetch_page_state', return_value=('exists', [], None, '')):
                 with patch('bot.requests.post') as mock_post:
                     status, body, title, thumbnail = bot.save_to_scrapbox('https://example.com')
         mock_post.assert_not_called()
         self.assertEqual(status, 'duplicate')
         self.assertEqual(title, '既存記事')
 
+    def test_existence_check_failure_aborts_without_post(self):
+        with patch.object(bot, 'fetch_metadata', return_value={'title': '記事', 'description': '', 'thumbnail': ''}):
+            with patch('bot.name_linker.fetch_page_state', return_value=('error', [], None, 'HTTP 429')):
+                with patch('bot.requests.post') as mock_post:
+                    status, _, title, _ = bot.save_to_scrapbox('https://example.com')
+        mock_post.assert_not_called()
+        self.assertIsNone(status)
+
     def test_successful_save_records_title_and_returns_200(self):
         metadata = {'title': '新規記事', 'description': '', 'thumbnail': ''}
         with patch.object(bot, 'fetch_metadata', return_value=metadata):
-            with patch('bot.name_linker.check_page_exists', return_value=False):
+            with patch('bot.name_linker.fetch_page_state', return_value=('missing', [], None, '')), patch('bot.name_linker._recheck_unchanged', return_value=(True, '')):
                 with patch.object(bot, 'credit_extractor') as mock_credit_extractor:
                     mock_credit_extractor.extract_credits.return_value = []
                     with patch('bot.requests.post', return_value=FakeResponse(status_code=200, text='ok')):
@@ -284,7 +292,7 @@ class SaveToScrapboxTests(unittest.TestCase):
     def test_failed_save_does_not_record_title(self):
         metadata = {'title': '失敗記事', 'description': '', 'thumbnail': ''}
         with patch.object(bot, 'fetch_metadata', return_value=metadata):
-            with patch('bot.name_linker.check_page_exists', return_value=False):
+            with patch('bot.name_linker.fetch_page_state', return_value=('missing', [], None, '')), patch('bot.name_linker._recheck_unchanged', return_value=(True, '')):
                 with patch.object(bot, 'credit_extractor') as mock_credit_extractor:
                     mock_credit_extractor.extract_credits.return_value = []
                     with patch('bot.requests.post', return_value=FakeResponse(status_code=500, text='error')):
@@ -295,7 +303,7 @@ class SaveToScrapboxTests(unittest.TestCase):
     def test_credits_are_resolved_and_appended_as_lines(self):
         metadata = {'title': 'クレジット記事', 'description': '概要', 'thumbnail': ''}
         with patch.object(bot, 'fetch_metadata', return_value=metadata):
-            with patch('bot.name_linker.check_page_exists', return_value=False):
+            with patch('bot.name_linker.fetch_page_state', return_value=('missing', [], None, '')), patch('bot.name_linker._recheck_unchanged', return_value=(True, '')):
                 with patch.object(bot, 'credit_extractor') as mock_credit_extractor:
                     mock_credit_extractor.extract_credits.return_value = [{'role': 'Direction', 'name': '山田太郎'}]
                     with patch.object(bot, 'get_existing_pages', return_value=['山田太郎']):
@@ -684,6 +692,26 @@ class AppendNoteToScrapboxTests(unittest.TestCase):
         mock_post.assert_not_called()
         self.assertIsNone(status)
         self.assertEqual(body, 'timeout')
+
+    def test_fetch_error_status_does_not_post_even_with_allow_create(self):
+        # 取得失敗（401/429/500等）を「ページが無い」と誤判定して
+        # 既存本文を上書きしないこと（日記上書き事故と同種の穴）
+        for code in (401, 403, 429, 500, 502, 503):
+            with self.subTest(status_code=code):
+                with patch('bot.requests.get', return_value=FakeResponse(status_code=code)):
+                    with patch('bot.requests.post') as mock_post:
+                        status, _ = bot.append_note_to_scrapbox('案件X', 'メモ', 'user', allow_create=True)
+                mock_post.assert_not_called()
+                self.assertIsNone(status)
+
+    def test_concurrent_edit_before_import_aborts_without_post(self):
+        existing = {'persistent': True, 'lines': [{'text': '案件X'}, {'text': '本文'}]}
+        changed = {'persistent': True, 'lines': [{'text': '案件X'}, {'text': '本文'}, {'text': '同時編集'}]}
+        with patch('bot.requests.get', side_effect=[FakeResponse(existing), FakeResponse(changed)]):
+            with patch('bot.requests.post') as mock_post:
+                status, _ = bot.append_note_to_scrapbox('案件X', 'メモ', 'user')
+        mock_post.assert_not_called()
+        self.assertIsNone(status)
 
     def test_post_failure_does_not_record_title(self):
         missing = {'persistent': False, 'lines': []}

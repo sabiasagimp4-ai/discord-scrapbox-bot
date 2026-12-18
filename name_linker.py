@@ -73,17 +73,53 @@ def load_alias_map(project, sid, mapping_page_title):
     return alias_map
 
 
-def check_page_exists(project, sid, title):
-    # Scrapboxはリンクのみ存在する未作成ページでもステータス200を返すため、
-    # 実際に保存済みかどうかは persistent フィールドで判定する必要がある。
+def fetch_page_state(project, sid, title):
+    """ページの存在状態と本文を取得する。戻り値: (state, body_lines, updated, error)
+      state: 'exists' / 'missing' / 'error'
+    「存在しない」と断定できるのは404と、200かつpersistent=Falseの場合だけ。
+    それ以外の非200（401/429/5xx等）や通信・JSONパース失敗は 'error' とする。
+    取得失敗を「無い」とみなしてインポートすると、既存ページ全体を
+    空本文＋追記分で置き換えてしまうため、書き込み経路はこの区別を必ず使うこと。
+    """
     try:
         r = requests.get(
             f'https://scrapbox.io/api/pages/{project}/{requests.utils.quote(title)}',
             headers={'Cookie': f'connect.sid={sid}'},
             timeout=10,
         )
-    except Exception:
-        return False
+    except Exception as e:
+        return 'error', [], None, str(e)
+    if r.status_code == 404:
+        return 'missing', [], None, ''
+    if r.status_code != 200:
+        return 'error', [], None, f'ページ取得失敗（HTTP {r.status_code}）'
+    try:
+        data = r.json()
+    except Exception as e:
+        return 'error', [], None, str(e)
+    if not data.get('persistent'):
+        return 'missing', [], None, ''
+    page_lines = [line.get('text', '') if isinstance(line, dict) else line for line in data.get('lines', [])]
+    return 'exists', page_lines[1:], data.get('updated'), ''
+
+
+def _recheck_unchanged(project, sid, title, state, body_lines):
+    """インポート直前の再確認。初回取得時から状態・本文が変わっていたら
+    (False, error) を返し、呼び出し側は書き込まない（同時編集の上書き防止）。"""
+    state2, body2, _, error = fetch_page_state(project, sid, title)
+    if state2 == 'error':
+        return False, error
+    if state2 != state or body2 != body_lines:
+        return False, 'ページが同時編集されたため書き込みを中止しました'
+    return True, ''
+
+
+def check_page_exists(project, sid, title):
+    # Scrapboxはリンクのみ存在する未作成ページでもステータス200を返すため、
+    # 実際に保存済みかどうかは persistent フィールドで判定する必要がある。
+    # 取得失敗時はFalse（存在しないとは断定できないので、書き込み判断には
+    # fetch_page_state を使うこと）。
+    return fetch_page_state(project, sid, title)[0] == 'exists'
     if r.status_code != 200:
         return False
     try:
@@ -100,21 +136,10 @@ def add_alias(project, sid, mapping_page_title, canonical, alias):
     canonical = canonical.strip()
     alias = alias.strip()
 
-    try:
-        r = requests.get(
-            f'https://scrapbox.io/api/pages/{project}/{requests.utils.quote(mapping_page_title)}',
-            headers={'Cookie': f'connect.sid={sid}'},
-            timeout=10,
-        )
-    except Exception as e:
-        return None, str(e)
-
-    body_lines = []
-    if r.status_code == 200:
-        data = r.json()
-        if data.get('persistent'):
-            page_lines = [line.get('text', '') if isinstance(line, dict) else line for line in data.get('lines', [])]
-            body_lines = page_lines[1:]  # 1行目はタイトル行
+    state, body_lines, _, error = fetch_page_state(project, sid, mapping_page_title)
+    if state == 'error':
+        return None, error
+    original_body = list(body_lines)
 
     updated = False
     for i, text in enumerate(body_lines):
@@ -132,6 +157,9 @@ def add_alias(project, sid, mapping_page_title, canonical, alias):
     if not updated:
         body_lines.append(f'{canonical} == {alias}')
 
+    ok, error = _recheck_unchanged(project, sid, mapping_page_title, state, original_body)
+    if not ok:
+        return None, error
     payload = json.dumps({'pages': [{'title': mapping_page_title, 'lines': [mapping_page_title] + body_lines}]})
     try:
         r2 = requests.post(
@@ -177,21 +205,10 @@ def remove_alias(project, sid, mapping_page_title, canonical, alias):
     canonical = canonical.strip()
     alias = alias.strip()
 
-    try:
-        r = requests.get(
-            f'https://scrapbox.io/api/pages/{project}/{requests.utils.quote(mapping_page_title)}',
-            headers={'Cookie': f'connect.sid={sid}'},
-            timeout=10,
-        )
-    except Exception as e:
-        return None, str(e)
-
-    body_lines = []
-    if r.status_code == 200:
-        data = r.json()
-        if data.get('persistent'):
-            page_lines = [line.get('text', '') if isinstance(line, dict) else line for line in data.get('lines', [])]
-            body_lines = page_lines[1:]  # 1行目はタイトル行
+    state, body_lines, _, error = fetch_page_state(project, sid, mapping_page_title)
+    if state == 'error':
+        return None, error
+    original_body = list(body_lines)
 
     for i, text in enumerate(body_lines):
         line_canonical, sep, aliases_part = text.partition('==')
@@ -209,6 +226,9 @@ def remove_alias(project, sid, mapping_page_title, canonical, alias):
     else:
         return 404, '登録されていない本名です'
 
+    ok, error = _recheck_unchanged(project, sid, mapping_page_title, state, original_body)
+    if not ok:
+        return None, error
     payload = json.dumps({'pages': [{'title': mapping_page_title, 'lines': [mapping_page_title] + body_lines}]})
     try:
         r2 = requests.post(

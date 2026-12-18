@@ -73,6 +73,15 @@ class AppendEntryTests(unittest.TestCase):
         mock_post.assert_not_called()
         self.assertIsNone(status)
 
+    def test_fetch_error_status_does_not_post(self):
+        for code in (401, 403, 429, 500, 502, 503):
+            with self.subTest(status_code=code):
+                with patch('audit_log.requests.get', return_value=FakeResponse(status_code=code)):
+                    with patch('audit_log.requests.post') as mock_post:
+                        status = audit_log.append_entry('proj', 'sid', 'save', 'ページ', 'user', now=NOW)
+                mock_post.assert_not_called()
+                self.assertIsNone(status)
+
     def test_post_failure_returns_none(self):
         with patch('audit_log.requests.get', return_value=FakeResponse(status_code=404)):
             with patch('audit_log.requests.post', side_effect=Exception('boom')):

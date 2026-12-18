@@ -3,6 +3,8 @@ from datetime import datetime, timezone, timedelta
 
 import requests
 
+import name_linker
+
 # Botの全書き込み操作を記録する監査ログページ。肥大化を防ぐため月ごとに分割する。
 PAGE_PREFIX = 'bot設定/監査ログ'
 
@@ -30,26 +32,17 @@ def append_entry(project, sid, action, page, actor, detail='', now=None):
     now = now or datetime.now(JST)
     title = page_title_for(now)
 
-    try:
-        r = requests.get(
-            f'https://scrapbox.io/api/pages/{project}/{requests.utils.quote(title)}',
-            headers={'Cookie': f'connect.sid={sid}'},
-            timeout=10,
-        )
-    except Exception:
+    state, body_lines, _, _ = name_linker.fetch_page_state(project, sid, title)
+    if state == 'error':
+        # 取得失敗を「ページが無い」とみなして書くと監査ログ既存分を消すため中止
         return None
-
-    body_lines = []
-    if r.status_code == 200:
-        try:
-            data = r.json()
-        except Exception:
-            return None
-        if data.get('persistent'):
-            page_lines = [line.get('text', '') if isinstance(line, dict) else line for line in data.get('lines', [])]
-            body_lines = page_lines[1:]  # 1行目はタイトル行
+    original_body = list(body_lines)
 
     body_lines.append(build_entry(now, action, page, actor, detail))
+
+    ok, _ = name_linker._recheck_unchanged(project, sid, title, state, original_body)
+    if not ok:
+        return None
 
     payload = json.dumps({'pages': [{'title': title, 'lines': [title] + body_lines}]})
     try:

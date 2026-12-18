@@ -216,6 +216,35 @@ class AddAliasTests(unittest.TestCase):
         self.assertIsNone(status)
 
 
+class AliasFetchErrorTests(unittest.TestCase):
+    def test_add_alias_fetch_error_status_does_not_post(self):
+        for code in (401, 403, 429, 500, 502, 503):
+            with self.subTest(status_code=code):
+                with patch('name_linker.requests.get', return_value=FakeResponse(code)):
+                    with patch('name_linker.requests.post') as mock_post:
+                        status, _ = name_linker.add_alias('proj', 'sid', '表記ゆれ', '山田太郎', 'タロー')
+                mock_post.assert_not_called()
+                self.assertIsNone(status)
+
+    def test_remove_alias_fetch_error_status_does_not_post(self):
+        for code in (401, 403, 429, 500, 502, 503):
+            with self.subTest(status_code=code):
+                with patch('name_linker.requests.get', return_value=FakeResponse(code)):
+                    with patch('name_linker.requests.post') as mock_post:
+                        status, _ = name_linker.remove_alias('proj', 'sid', '表記ゆれ', '山田太郎', 'タロー')
+                mock_post.assert_not_called()
+                self.assertIsNone(status)
+
+    def test_add_alias_concurrent_edit_aborts_without_post(self):
+        page = {'persistent': True, 'lines': [{'text': '表記ゆれ'}, {'text': '山田太郎 == タロー'}]}
+        changed = {'persistent': True, 'lines': [{'text': '表記ゆれ'}, {'text': '山田太郎 == タロー'}, {'text': '鈴木花子 == ハナコ'}]}
+        with patch('name_linker.requests.get', side_effect=[FakeResponse(200, page), FakeResponse(200, changed)]):
+            with patch('name_linker.requests.post') as mock_post:
+                status, _ = name_linker.add_alias('proj', 'sid', '表記ゆれ', '山田太郎', 'Taro')
+        mock_post.assert_not_called()
+        self.assertIsNone(status)
+
+
 class ListAliasesTests(unittest.TestCase):
     def test_empty_title_returns_empty_list_without_network(self):
         with patch('name_linker.requests.get') as mock_get:

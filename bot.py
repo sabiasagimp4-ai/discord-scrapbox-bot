@@ -415,8 +415,13 @@ def save_to_scrapbox(url, overwrite=False, actor=''):
     metadata = fetch_metadata(url)
     title = metadata['title']
 
-    if not overwrite and name_linker.check_page_exists(SCRAPBOX_PROJECT, SCRAPBOX_SID, title):
-        return 'duplicate', None, title, ''
+    if not overwrite:
+        state, _, _, error = name_linker.fetch_page_state(SCRAPBOX_PROJECT, SCRAPBOX_SID, title)
+        if state == 'exists':
+            return 'duplicate', None, title, ''
+        if state == 'error':
+            # 存在確認に失敗したまま保存すると既存ページを上書きし得るので中止
+            return None, error, title, ''
 
     lines = [title, f'[{url}]']
 
@@ -435,6 +440,10 @@ def save_to_scrapbox(url, overwrite=False, actor=''):
             resolved = name_linker.resolve_name(c['name'], pages, alias_map)
             lines.append(f" {c['role']}: {resolved}")
 
+    if not overwrite:
+        ok, error = name_linker._recheck_unchanged(SCRAPBOX_PROJECT, SCRAPBOX_SID, title, 'missing', [])
+        if not ok:
+            return None, error, title, ''
     payload = json.dumps({'pages': [{'title': title, 'lines': lines}]})
     r = requests.post(
         f'https://scrapbox.io/api/page-data/import/{SCRAPBOX_PROJECT}.json',
@@ -503,25 +512,13 @@ def append_note_to_scrapbox(title, note_text, author, allow_create=False):
     （ページ名のタイポで迷子ページが量産されるのを防ぐ）。
     戻り値: (status_code, body)
     """
-    try:
-        r = requests.get(
-            f'https://scrapbox.io/api/pages/{SCRAPBOX_PROJECT}/{requests.utils.quote(title)}',
-            headers={'Cookie': f'connect.sid={SCRAPBOX_SID}'},
-            timeout=10,
-        )
-    except Exception as e:
-        return None, str(e)
-
-    body_lines = []
-    existed = False
-    prev_updated = None
-    if r.status_code == 200:
-        data = r.json()
-        if data.get('persistent'):
-            existed = True
-            prev_updated = data.get('updated')
-            page_lines = [line.get('text', '') if isinstance(line, dict) else line for line in data.get('lines', [])]
-            body_lines = page_lines[1:]  # 1行目はタイトル行
+    state, body_lines, prev_updated, error = name_linker.fetch_page_state(
+        SCRAPBOX_PROJECT, SCRAPBOX_SID, title)
+    if state == 'error':
+        # 取得失敗を「ページが無い」とみなして書くと既存本文を消すため中止
+        return None, error
+    existed = state == 'exists'
+    original_body = list(body_lines)
 
     if not existed and not allow_create:
         return 'not_found', ''
@@ -531,6 +528,10 @@ def append_note_to_scrapbox(title, note_text, author, allow_create=False):
     idx = _note_insert_index(body_lines)
     body_lines[idx:idx] = note_lines
 
+    ok, error = name_linker._recheck_unchanged(
+        SCRAPBOX_PROJECT, SCRAPBOX_SID, title, state, original_body)
+    if not ok:
+        return None, error
     payload = json.dumps({'pages': [{'title': title, 'lines': [title] + body_lines}]})
     try:
         r2 = requests.post(
