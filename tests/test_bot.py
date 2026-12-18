@@ -814,6 +814,22 @@ class AuditWiringTests(unittest.TestCase):
         self.assertEqual(self.audit_mock.call_args.args[0], 'project-create')
 
 
+class DiaryAutoCreateTests(unittest.TestCase):
+    def test_disabled_ensure_does_not_write(self):
+        with patch.object(bot, 'DIARY_AUTO_CREATE', False), \
+                patch.object(bot.diary, 'create_diary_page') as mock_create:
+            asyncio.run(bot.ensure_today_diary_page())
+        mock_create.assert_not_called()
+
+    def test_enabled_ensure_creates_page(self):
+        with patch.object(bot, 'DIARY_AUTO_CREATE', True), \
+                patch.object(bot, 'DIARY_SCRAPBOX_PROJECT', 'diary-proj'), \
+                patch.object(bot, 'DIARY_SCRAPBOX_SID', 'sid'), \
+                patch.object(bot.diary, 'create_diary_page', return_value=('exists', '2026-07-07')) as mock_create:
+            asyncio.run(bot.ensure_today_diary_page())
+        mock_create.assert_called_once_with('diary-proj', 'sid')
+
+
 class DiaryWebhookRequestTests(unittest.TestCase):
     def setUp(self):
         patches = [
