@@ -144,10 +144,21 @@ def create_diary_page(project, sid, dt=None):
     # 存在確認に失敗した場合は作成しない。確認失敗を「無い」とみなして
     # インポートすると、既存ページを雛形で上書きして記入を消してしまうため。
     # キャッチアップで定期的に呼ばれるようになった分、この区別が重要。
-    ok, body_lines = fetch_body_lines(project, sid, title)
+    # 本文が空でも persistent なら既存ページとして扱う（タイトルだけの
+    # ページを雛形で置き換えない）。
+    ok, exists, _body_lines = _fetch_page_state(project, sid, title)
     if not ok:
         return None, title
-    if body_lines:
+    if exists:
+        return 'exists', title
+
+    # 二重防御: インポート直前にもう一度存在確認する。最初の確認が
+    # 一時的な取得失敗を「無い」と誤判定していた場合や、確認後に
+    # ページが作られていた場合に、雛形で上書きするのを防ぐ。
+    ok, exists, _body_lines = _fetch_page_state(project, sid, title)
+    if not ok:
+        return None, title
+    if exists:
         return 'exists', title
 
     status = _import_page(project, sid, title, build_template(dt))
@@ -173,10 +184,10 @@ def create_page(project, sid, title, body_lines):
     戻り値: (status, title)
       status: 'created' / 'appended' / int（HTTPステータス、失敗時） / None（通信失敗）
     """
-    ok, existing = fetch_body_lines(project, sid, title)
+    ok, exists, existing = _fetch_page_state(project, sid, title)
     if not ok:
         return None, title
-    created = not existing
+    created = not exists
     # 取得結果の末尾に残る空行を詰めてから足す（追記のたびに空行が増えないように）
     while existing and not existing[-1].strip():
         existing.pop()
@@ -220,11 +231,16 @@ def _insert_before_heading(body_lines, heading, new_lines):
     body_lines.extend(new_lines)
 
 
-def fetch_body_lines(project, sid, title):
-    """日記ページ本文（タイトル行を除く行リスト）を取得する。
-    戻り値: (ok, body_lines)
-      ok=False は通信・パース失敗（「ページが空」と区別するために必要）。
-      ページが存在しない場合は (True, []) を返す。"""
+def _fetch_page_state(project, sid, title):
+    """ページの存在と本文（タイトル行を除く行リスト）を取得する。
+    戻り値: (ok, exists, body_lines)
+      ok=False は取得失敗。exists は「保存済みページがあるか」で、
+      本文が空でも persistent なら True になる。
+    「存在しない」と断定できるのは 404 と、200 かつ persistent=False
+    （リンクだけ存在する未作成ページ）の場合だけ。それ以外の非200
+    （401/403 の認証切れ、429 のレート制限、5xx 等）は取得失敗として
+    扱う。ここを「無い」とみなすと、呼び出し側が雛形や追記分だけを
+    インポートして既存ページの記入を消してしまう（実際に起きた）。"""
     try:
         r = requests.get(
             f'https://scrapbox.io/api/pages/{project}/{requests.utils.quote(title)}',
@@ -232,18 +248,32 @@ def fetch_body_lines(project, sid, title):
             timeout=10,
         )
     except Exception:
-        return False, []
+        return False, False, []
 
+    if r.status_code == 404:
+        return True, False, []
     if r.status_code != 200:
-        return True, []
+        return False, False, []
     try:
         data = r.json()
     except Exception:
-        return False, []
+        return False, False, []
+    if not isinstance(data, dict):
+        return False, False, []
     if not data.get('persistent'):
-        return True, []
+        return True, False, []
     page_lines = [line.get('text', '') if isinstance(line, dict) else line for line in data.get('lines', [])]
-    return True, page_lines[1:]
+    return True, True, page_lines[1:]
+
+
+def fetch_body_lines(project, sid, title):
+    """日記ページ本文（タイトル行を除く行リスト）を取得する。
+    戻り値: (ok, body_lines)
+      ok=False は通信・パース・HTTPエラーによる取得失敗
+      （「ページが空」と区別するために必要）。
+      ページが存在しない場合は (True, []) を返す。"""
+    ok, _exists, body_lines = _fetch_page_state(project, sid, title)
+    return ok, body_lines
 
 
 def check_diary_written(project, sid, dt=None):
@@ -338,10 +368,10 @@ def append_diary_entry(project, sid, text, section='diary', dt=None):
     dt = dt or datetime.now(JST)
     title = diary_title_for(dt)
 
-    ok, body_lines = fetch_body_lines(project, sid, title)
+    ok, exists, body_lines = _fetch_page_state(project, sid, title)
     if not ok:
         return None, title
-    if not body_lines:
+    if not exists:
         body_lines = build_template(dt)
 
     if section == 'vocab':

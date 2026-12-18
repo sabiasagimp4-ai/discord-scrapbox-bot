@@ -60,7 +60,7 @@ class BuildTemplateTests(unittest.TestCase):
 
 class CreateDiaryPageTests(unittest.TestCase):
     def test_creates_page_with_template_when_missing(self):
-        with patch('diary.fetch_body_lines', return_value=(True, [])):
+        with patch('diary.requests.get', return_value=FakeResponse(404)):
             with patch('diary.requests.post', return_value=FakeResponse(200)) as mock_post:
                 status, title = diary.create_diary_page('proj', 'sid', dt=NOW)
         self.assertEqual(status, 'created')
@@ -74,35 +74,114 @@ class CreateDiaryPageTests(unittest.TestCase):
         self.assertIn('【日記】', lines)
 
     def test_skips_when_page_already_exists(self):
-        with patch('diary.fetch_body_lines', return_value=(True, ['#日記'])):
+        with patch('diary.requests.get', return_value=FakeResponse(200, json_data={'persistent': True, 'lines': [{'text': '2026-07-06'}, {'text': '#日記'}]})):
             with patch('diary.requests.post') as mock_post:
                 status, title = diary.create_diary_page('proj', 'sid', dt=NOW)
         mock_post.assert_not_called()
         self.assertEqual(status, 'exists')
 
     def test_defaults_to_now_when_dt_omitted(self):
-        with patch('diary.fetch_body_lines', return_value=(True, ['#日記'])) as mock_check:
+        with patch('diary.requests.get', return_value=FakeResponse(200, json_data={'persistent': True, 'lines': [{'text': '2026-07-06'}, {'text': '#日記'}]})) as mock_check:
             diary.create_diary_page('proj', 'sid')
-        called_title = mock_check.call_args.args[2]
-        self.assertRegex(called_title, r'^\d{4}-\d{2}-\d{2}$')
+        called_url = mock_check.call_args.args[0]
+        self.assertRegex(called_url, r'\d{4}-\d{2}-\d{2}')
 
     def test_post_failure_returns_status_code(self):
-        with patch('diary.fetch_body_lines', return_value=(True, [])):
+        with patch('diary.requests.get', return_value=FakeResponse(404)):
             with patch('diary.requests.post', return_value=FakeResponse(403, 'forbidden')):
                 status, title = diary.create_diary_page('proj', 'sid', dt=NOW)
         self.assertEqual(status, 403)
 
     def test_network_exception_returns_none(self):
-        with patch('diary.fetch_body_lines', return_value=(True, [])):
+        with patch('diary.requests.get', return_value=FakeResponse(404)):
             with patch('diary.requests.post', side_effect=Exception('timeout')):
                 status, title = diary.create_diary_page('proj', 'sid', dt=NOW)
         self.assertIsNone(status)
 
     def test_existence_check_failure_does_not_overwrite(self):
         # 存在確認に失敗したら作成しない（既存ページを雛形で上書きしないため）
-        with patch('diary.fetch_body_lines', return_value=(False, [])):
+        with patch('diary.requests.get', side_effect=Exception('timeout')):
             with patch('diary.requests.post') as mock_post:
                 status, title = diary.create_diary_page('proj', 'sid', dt=NOW)
+        mock_post.assert_not_called()
+        self.assertIsNone(status)
+
+
+class FetchFailureDoesNotOverwriteTests(unittest.TestCase):
+    """取得失敗を「ページが無い」と誤判定して既存日記を雛形で上書きした
+    バグの回帰テスト。404以外はすべて取得失敗として書き込まない。"""
+
+    FAILURE_STATUSES = (401, 403, 429, 500, 502, 503)
+
+    def test_fetch_body_lines_only_404_means_missing(self):
+        with patch('diary.requests.get', return_value=FakeResponse(404)):
+            self.assertEqual(diary.fetch_body_lines('proj', 'sid', '2026-07-06'), (True, []))
+        for status in self.FAILURE_STATUSES:
+            with self.subTest(status=status):
+                with patch('diary.requests.get', return_value=FakeResponse(status)):
+                    self.assertEqual(
+                        diary.fetch_body_lines('proj', 'sid', '2026-07-06'), (False, []))
+
+    def test_create_diary_page_does_not_import_on_fetch_failure(self):
+        for status in self.FAILURE_STATUSES:
+            with self.subTest(status=status):
+                with patch('diary.requests.get', return_value=FakeResponse(status)):
+                    with patch('diary.requests.post') as mock_post:
+                        result, title = diary.create_diary_page('proj', 'sid', dt=NOW)
+                mock_post.assert_not_called()
+                self.assertIsNone(result)
+                self.assertEqual(title, '2026-07-06')
+
+    def test_create_page_does_not_import_on_fetch_failure(self):
+        for status in self.FAILURE_STATUSES:
+            with self.subTest(status=status):
+                with patch('diary.requests.get', return_value=FakeResponse(status)):
+                    with patch('diary.requests.post') as mock_post:
+                        result, _title = diary.create_page('proj', 'sid', 'Blender Guru', ['本文'])
+                mock_post.assert_not_called()
+                self.assertIsNone(result)
+
+    def test_append_diary_entry_does_not_import_on_fetch_failure(self):
+        for status in self.FAILURE_STATUSES:
+            with self.subTest(status=status):
+                with patch('diary.requests.get', return_value=FakeResponse(status)):
+                    with patch('diary.requests.post') as mock_post:
+                        result, _title = diary.append_diary_entry('proj', 'sid', '本文', dt=NOW)
+                mock_post.assert_not_called()
+                self.assertIsNone(result)
+
+    def test_check_diary_written_returns_none_on_fetch_failure(self):
+        # 取得失敗を「空」と扱うと催促DMが飛ぶため None で区別する
+        for status in self.FAILURE_STATUSES:
+            with self.subTest(status=status):
+                with patch('diary.requests.get', return_value=FakeResponse(status)):
+                    state, _title = diary.check_diary_written('proj', 'sid', dt=NOW)
+                self.assertIsNone(state)
+
+    def test_persistent_title_only_page_is_not_overwritten(self):
+        # 本文が空でも persistent なら既存ページ。雛形で置き換えない
+        existing = FakeResponse(200, json_data={
+            'persistent': True, 'lines': [{'text': '2026-07-06'}]})
+        with patch('diary.requests.get', return_value=existing):
+            with patch('diary.requests.post') as mock_post:
+                status, _title = diary.create_diary_page('proj', 'sid', dt=NOW)
+        mock_post.assert_not_called()
+        self.assertEqual(status, 'exists')
+
+    def test_recheck_before_import_catches_page_created_meanwhile(self):
+        # 1回目は「無い」、インポート直前の再確認で既存が見つかれば書かない
+        existing = FakeResponse(200, json_data={'persistent': True, 'lines': [
+            {'text': '2026-07-06'}, {'text': '【日記】'}, {'text': ' 書いた内容'}]})
+        with patch('diary.requests.get', side_effect=[FakeResponse(404), existing]):
+            with patch('diary.requests.post') as mock_post:
+                status, _title = diary.create_diary_page('proj', 'sid', dt=NOW)
+        mock_post.assert_not_called()
+        self.assertEqual(status, 'exists')
+
+    def test_recheck_failure_before_import_does_not_write(self):
+        with patch('diary.requests.get', side_effect=[FakeResponse(404), FakeResponse(429)]):
+            with patch('diary.requests.post') as mock_post:
+                status, _title = diary.create_diary_page('proj', 'sid', dt=NOW)
         mock_post.assert_not_called()
         self.assertIsNone(status)
 
