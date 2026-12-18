@@ -815,15 +815,9 @@ class AuditWiringTests(unittest.TestCase):
 
 
 class DiaryAutoCreateTests(unittest.TestCase):
-    def test_disabled_ensure_does_not_write(self):
-        with patch.object(bot, 'DIARY_AUTO_CREATE', False), \
-                patch.object(bot.diary, 'create_diary_page') as mock_create:
-            asyncio.run(bot.ensure_today_diary_page())
-        mock_create.assert_not_called()
-
-    def test_enabled_ensure_creates_page(self):
-        with patch.object(bot, 'DIARY_AUTO_CREATE', True), \
-                patch.object(bot, 'DIARY_SCRAPBOX_PROJECT', 'diary-proj'), \
+    def test_ensure_creates_page(self):
+        # 0:05の定時作成は残すため、ensure_today_diary_page自体は止めない
+        with patch.object(bot, 'DIARY_SCRAPBOX_PROJECT', 'diary-proj'), \
                 patch.object(bot, 'DIARY_SCRAPBOX_SID', 'sid'), \
                 patch.object(bot.diary, 'create_diary_page', return_value=('exists', '2026-07-07')) as mock_create:
             asyncio.run(bot.ensure_today_diary_page())

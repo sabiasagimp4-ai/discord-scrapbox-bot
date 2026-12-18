@@ -48,10 +48,6 @@ GUILD_ID = os.environ.get('GUILD_ID', '')
 # 未設定ならこの機能は完全に無効化される（タスクを起動しない）。
 DIARY_SCRAPBOX_PROJECT = os.environ.get('DIARY_SCRAPBOX_PROJECT', '')
 DIARY_SCRAPBOX_SID = os.environ.get('DIARY_SCRAPBOX_SID', '')
-# 雛形ページの自動作成は、既存日記を置き換える事故が続いたため緊急停止中。
-# 明示的に DIARY_AUTO_CREATE=1 と設定した場合だけ有効化する（未設定・その他の値は無効）。
-# DM/webhook経由の日記追記には影響しない。
-DIARY_AUTO_CREATE = os.environ.get('DIARY_AUTO_CREATE', '').strip() == '1'
 # DMでの日記即追記を許可する本人のDiscordユーザーID。Botはサーバー全体から見えるため、
 # これでガードしないと他のメンバーのDMまで日記に書き込まれてしまう。
 DIARY_OWNER_USER_ID = int(os.environ.get('DIARY_OWNER_USER_ID') or '0')
@@ -913,14 +909,8 @@ _diary_create_lock = asyncio.Lock()
 
 async def ensure_today_diary_page():
     """今日の日記ページが無ければ作成する。create_diary_page が存在確認してから
-    作成するので、既にあれば何もしない。定時タスクとキャッチアップの両方から
-    呼ばれるため、同時実行で二重に走らないようロックで直列化する。
-
-    自動作成は緊急停止中のため、DIARY_AUTO_CREATE=1 で明示的に有効化されて
-    いない限り、タスクから呼ばれてもScrapboxへ一切書き込まない。"""
-    if not DIARY_AUTO_CREATE:
-        _mark_task_run('日記ページ作成', True, '自動作成は無効化中')
-        return
+    作成するので、既にあれば何もしない。同時実行で二重に走らないよう
+    ロックで直列化する。"""
     async with _diary_create_lock:
         try:
             status, title = await asyncio.to_thread(diary.create_diary_page, DIARY_SCRAPBOX_PROJECT, DIARY_SCRAPBOX_SID)
@@ -943,9 +933,9 @@ async def create_daily_diary_page_task():
 
 @tasks.loop(hours=1)
 async def diary_page_catchup_task():
-    """日記ページ作成のキャッチアップ。0:05にbotが落ちている・スリープしていると
-    その日分が作られないため、起動直後（tasks.loopは開始時に即1回実行される）と
-    以後1時間おきに、今日分が無ければ作成する。既にあれば何もしない。"""
+    """日記ページ作成の毎時キャッチアップ。既存日記が雛形に置き換わる事故が
+    続いたため現在は無効化しており、on_readyでは起動しない。0:05の定時作成
+    （create_daily_diary_page_task）は従来どおり動作する。"""
     await ensure_today_diary_page()
 
 
@@ -1062,10 +1052,9 @@ async def on_ready():
         notify_new_pages.start()
     if DIARY_OWNER_USER_ID and not youtube_rss_notifications.is_running():
         youtube_rss_notifications.start()
-    if DIARY_AUTO_CREATE and DIARY_SCRAPBOX_PROJECT and DIARY_SCRAPBOX_SID and not create_daily_diary_page_task.is_running():
+    if DIARY_SCRAPBOX_PROJECT and DIARY_SCRAPBOX_SID and not create_daily_diary_page_task.is_running():
         create_daily_diary_page_task.start()
-    if DIARY_AUTO_CREATE and DIARY_SCRAPBOX_PROJECT and DIARY_SCRAPBOX_SID and not diary_page_catchup_task.is_running():
-        diary_page_catchup_task.start()
+    # 毎時キャッチアップは無効化中（diary_page_catchup_taskは起動しない）
     # 催促DMの宛先が要るため、DM追記と同じく DIARY_OWNER_USER_ID も揃って初めて起動する
     if DIARY_SCRAPBOX_PROJECT and DIARY_SCRAPBOX_SID and DIARY_OWNER_USER_ID and not diary_reminder_task.is_running():
         diary_reminder_task.start()
