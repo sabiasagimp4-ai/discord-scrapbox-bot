@@ -570,5 +570,39 @@ class CollectRecallTests(unittest.TestCase):
         self.assertEqual((ok, memories, words), (False, [], []))
 
 
+class ConcurrentEditGuardTests(unittest.TestCase):
+    """インポート直前の再読込で同時編集を検知し、上書きしない。"""
+
+    def _page(self, *lines):
+        return FakeResponse(200, json_data={'persistent': True, 'lines': [
+            {'text': '2026-07-06'}] + [{'text': line} for line in lines]})
+
+    def test_append_rebuilds_on_fresh_body_when_page_changed(self):
+        # 1回目と再読込で本文が違ったら、新しい本文に追記して送る
+        before = self._page('【日記】', ' 既存')
+        after = self._page('【日記】', ' 既存', ' 同時編集')
+        with patch('diary.requests.get', side_effect=[before, after, after, after]):
+            with patch('diary.requests.post', return_value=FakeResponse(200)) as mock_post:
+                status, _ = diary.append_diary_entry('proj', 'sid', '追記', dt=NOW)
+        self.assertEqual(status, 'appended')
+        lines = json.loads(mock_post.call_args.kwargs['files']['import-file'][1])['pages'][0]['lines']
+        self.assertEqual(lines[-3:], [' 既存', ' 同時編集', ' 追記'])
+
+    def test_append_aborts_when_recheck_fetch_fails(self):
+        before = self._page('【日記】', ' 既存')
+        with patch('diary.requests.get', side_effect=[before, FakeResponse(500)]):
+            with patch('diary.requests.post') as mock_post:
+                status, _ = diary.append_diary_entry('proj', 'sid', '追記', dt=NOW)
+        mock_post.assert_not_called()
+        self.assertIsNone(status)
+
+    def test_create_page_aborts_when_recheck_fetch_fails(self):
+        with patch('diary.requests.get', side_effect=[FakeResponse(404), FakeResponse(401)]):
+            with patch('diary.requests.post') as mock_post:
+                status, _ = diary.create_page('proj', 'sid', 'Blender Guru', ['本文'])
+        mock_post.assert_not_called()
+        self.assertIsNone(status)
+
+
 if __name__ == '__main__':
     unittest.main()

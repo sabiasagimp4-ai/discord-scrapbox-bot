@@ -465,7 +465,7 @@ DM追記と同じ3つ（`DIARY_SCRAPBOX_PROJECT`・`DIARY_SCRAPBOX_SID`・`DIARY
 1. https://render.com でGitHubアカウントでサインアップ
 2. New + → **Web Service**
 3. このリポジトリを選択（Runtime: Docker、Plan: Free）
-4. 環境変数を設定（下記参照）
+4. 環境変数を設定（[docs/environment.md](docs/environment.md) 参照）
 5. Deploy
 
 ### 3. UptimeRobotでスリープ防止（必須）

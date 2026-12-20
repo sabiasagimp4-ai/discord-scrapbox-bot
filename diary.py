@@ -184,8 +184,18 @@ def create_page(project, sid, title, body_lines):
     戻り値: (status, title)
       status: 'created' / 'appended' / int（HTTPステータス、失敗時） / None（通信失敗）
     """
-    ok, exists, existing = _fetch_page_state(project, sid, title)
-    if not ok:
+    # インポートはページ全体の置き換えなので、直前に再読込して
+    # 同時編集を上書きしない。変わっていたら新しい本文で組み直す（最大2回）。
+    for _attempt in range(2):
+        ok, exists, existing = _fetch_page_state(project, sid, title)
+        if not ok:
+            return None, title
+        ok2, exists2, existing2 = _fetch_page_state(project, sid, title)
+        if not ok2:
+            return None, title
+        if (exists, existing) == (exists2, existing2):
+            break
+    else:
         return None, title
     created = not exists
     # 取得結果の末尾に残る空行を詰めてから足す（追記のたびに空行が増えないように）
@@ -368,8 +378,18 @@ def append_diary_entry(project, sid, text, section='diary', dt=None):
     dt = dt or datetime.now(JST)
     title = diary_title_for(dt)
 
-    ok, exists, body_lines = _fetch_page_state(project, sid, title)
-    if not ok:
+    # インポートはページ全体の置き換えなので、直前に再読込して
+    # 同時編集（本人がScrapboxで書いている最中など）を上書きしない。
+    for _attempt in range(2):
+        ok, exists, body_lines = _fetch_page_state(project, sid, title)
+        if not ok:
+            return None, title
+        ok2, exists2, body_lines2 = _fetch_page_state(project, sid, title)
+        if not ok2:
+            return None, title
+        if (exists, body_lines) == (exists2, body_lines2):
+            break
+    else:
         return None, title
     if not exists:
         body_lines = build_template(dt)
